@@ -14,8 +14,9 @@
         SELECT id, author_id, title, summary, content, cover,
                like_count, comment_count, status, create_time, update_time
         FROM t_article
-        WHERE create_time &gt; #{createTime}
-           OR (create_time = #{createTime} AND id &gt; #{id})
+        WHERE status = 1
+          AND (create_time &gt; #{createTime}
+               OR (create_time = #{createTime} AND id &gt; #{id}))
         ORDER BY create_time ASC, id ASC
         LIMIT #{limit}
     </select>

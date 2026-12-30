@@ -53,9 +53,26 @@ public class ArticleController {
 
     @RateLimit(api = "article.publish", permits = 5)
     @PostMapping
-    public Result<Article> publish(@RequestBody Article article) {
+    public Result<PublishVO> publish(@RequestBody Article article) {
         article.setAuthorId(UserContext.getUserId());
-        return Result.ok(articleService.publish(article));
+        Article saved = articleService.publish(article);
+        PublishVO vo = new PublishVO();
+        vo.setArticle(saved);
+        boolean pending = saved.getStatus() != null && saved.getStatus() == 2;
+        vo.setAuditStatus(pending ? "PENDING_REVIEW" : "PUBLISHED");
+        vo.setMessage(pending ? "内容已提交人工审核，通过后自动发布" : "发布成功");
+        return Result.ok(vo);
+    }
+
+    @Data
+    public static class PublishVO {
+
+        private Article article;
+
+        /** PUBLISHED 已发布 / PENDING_REVIEW 待人工审核 */
+        private String auditStatus;
+
+        private String message;
     }
 
     @Data

@@ -33,4 +33,12 @@
         </foreach>
     </select>
 
+    <!-- 评论数增减：GREATEST 防御并发删除导致的负值 -->
+    <update id="incrCommentCount">
+        UPDATE t_article
+        SET comment_count = GREATEST(0, comment_count + #{delta}),
+            update_time = NOW()
+        WHERE id = #{articleId}
+    </update>
+
 </mapper>

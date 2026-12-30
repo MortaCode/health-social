@@ -217,3 +217,35 @@ health:
     max-page-size: 50
     flush-interval-ms: 5000           # 曝光/反馈缓冲刷盘间隔
     flush-batch-size: 500             # 单次刷盘最大条数
+
+  # ===================== 内容合规（增量改造） =====================
+  compliance:
+    block-score: 50                   # 风险分达到该值直接拦截
+    review-score: 1                   # 风险分达到该值转人工审核
+    max-content-length: 20000         # 标题+正文最大长度（超出拦截）
+    dup-check-window: 500             # SimHash 查重窗口（最近 N 条指纹）
+    dup-hamming-distance: 10          # 汉明距离 ≤ 该值判定为近似重复（64位指纹，实测近似8 / 无关23+）
+    dup-window-ttl-seconds: 604800    # 指纹窗口保留 7 天
+    punishment:
+      window-days: 30                 # 违规次数统计窗口
+      warn-threshold: 1               # 1 次 → 警告
+      mute-one-day-threshold: 2       # 2 次 → 禁言 1 天
+      mute-seven-day-threshold: 3     # 3 次及以上 → 禁言 7 天
+
+  # ===================== 评论互动（增量改造） =====================
+  comment:
+    max-length: 500                   # 单条评论最大字数
+    reply-preview-size: 3             # 楼中楼预览条数
+    dup-window-seconds: 60            # 同用户同内容防重窗口（秒）
+    default-page-size: 20
+    max-page-size: 50
+    hot-half-life-hours: 72           # 评论热度时间衰减半衰期（小时）
+    like-sync-interval-ms: 60000      # 评论点赞数回写 DB 周期
+
+  # ===================== 通知中心（增量改造） =====================
+  notification:
+    mq-enabled: true                  # false 时降级为本地同步处理（无 MQ 环境联调用）
+    aggregate-window-seconds: 1800    # 点赞通知聚合窗口（30 分钟）
+    max-actor-names: 3                # 聚合通知最多保留几个触发者昵称
+    page-size: 20
+    unread-ttl-days: 30               # 未读数缓存 TTL

@@ -25,4 +25,9 @@ public interface ArticleMapper extends BaseMapper<Article> {
      * 也可直接使用 BaseMapper 自带的 selectBatchIds。
      */
     List<Article> selectArticlesByIds(@Param("ids") List<Long> ids);
+
+    /**
+     * 评论数增减（评论发布 / 删除 / 下架时调用，GREATEST 防御负值）。
+     */
+    int incrCommentCount(@Param("articleId") long articleId, @Param("delta") int delta);
 }

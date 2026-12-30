@@ -8,6 +8,40 @@
 
 ---
 
+## 〇、增量改造（v2.0）：从「分发底座」到「业务闭环」
+
+> 改造主题：补齐真实健康社交平台赖以生存的**内容生产 → 合规审核 → 分发 → 互动 → 通知 → 治理**闭环。
+> 三个新域独立成包、独立建表、独立 Redis 前缀，既有域只做最小接入。
+
+| 新增域 | 解决的真实需求 | 关键能力 | 入口 |
+|---|---|---|---|
+| `compliance` 内容合规 | 医疗内容监管红线；普通用户不得发布诊疗建议；违规必须可治理 | DFA 违禁词（104 词，抗空格/符号/全角/繁体/零宽变形）+ 联系方式正则 + 医生资质校验 + SimHash 近似查重；审核工单与状态机；阶梯处罚（警告→禁言1天→禁言7天）；下架三件套联动 | `/compliance/*` |
+| `comment` 评论互动 | 只有点赞没有讨论，社交链路断裂 | 两级评论（楼中楼）；**先发后审**；热度排序（互动分 × 时间衰减）；评论点赞 Lua + 定时回写；防重复提交 | `/comment/*` |
+| `notification` 通知中心 | 被点赞/评论/关注/审核结果无感知，创作者缺少正反馈 | 事件驱动 + MQ 异步；点赞聚合（"张三等 12 人赞了你的文章"）；未读数缓存缺失自动重建；幂等消费 | `/notification/*` |
+
+**对既有代码的改动清单（全部可审计）**
+
+| 文件 | 改动 |
+|---|---|
+| `service/ArticleService.java` | 发布前接机审门禁；`detail` 读时过滤非正常状态；监听审核通过 / 下架事件；评论数用 Redis 权威计数覆盖 |
+| `controller/ArticleController.java` | `publish` 返回 `PublishVO{article, auditStatus, message}`，区分"已发布 / 待审核" |
+| `like/LikeService.java` | 点赞状态变化且为"赞"时发布 `UserLikedEvent`（1 处） |
+| `controller/FollowController.java` | 新关注成功时发布 `UserFollowedEvent`（1 处） |
+| `config/RabbitConfig.java` | 新增通知拓扑 `ex.notify / q.notify / ex.notify.dlx / q.notify.dlq` |
+| `resources/application.yml` | 新增 `health.compliance.* / health.comment.* / health.notification.*` |
+| `resources/mapper/RecArticleScanMapper.xml` | 兜底扫描加 `status = 1`，待审/驳回/下架内容不进候选池 |
+| `common/GlobalExceptionHandler.java`（新增） | 业务异常统一返回 `Result`（429 / 4003 / 4030 可读化） |
+| `recommend/event/ArticleTakenDownListener.java`（新增） | 下架事件清理推荐索引（候选池 / 标签倒排 / 作者索引 / 相似表） |
+
+**详细文档**
+
+- [docs/项目架构说明书.md](docs/项目架构说明书.md) —— 分层架构、模块地图、运行时视图、数据架构、ADR、容错降级矩阵、容量与演进
+- [docs/需求核心链路说明书.md](docs/需求核心链路说明书.md) —— 9 条核心链路的端到端时序、规则、状态、异常与验收要点（AC）
+
+**改造后验证**：`mvn -o -DskipTests compile` / `package` 均 BUILD SUCCESS；`mvn -o test` 41 个用例全部通过；应用可正常启动（词库加载 104 词条）；`POST /compliance/precheck` 实测拦截与放行符合预期。
+
+---
+
 ## 一、技术栈
 
 | 组件 | 选型 | 说明 |
@@ -61,6 +95,9 @@ mysql -uroot -p < src/main/resources/db/rec_schema.sql
 #     没有内容的话推荐链路会返回空页，建议本地联调时执行
 mysql -uroot -p < src/main/resources/db/rec_demo_data.sql
 
+# 1.3 增量改造：内容合规 / 评论 / 通知 三张业务域的表（只新增表 + 扩展 t_article.status 语义）
+mysql -uroot -p < src/main/resources/db/increment_schema.sql
+
 # 2. 修改配置
 #    src/main/resources/application.yml 中的 MySQL / Redis / RabbitMQ 地址
 
@@ -94,8 +131,26 @@ java -jar target/health-social.jar
 | GET | `/cache/stats` | 各级缓存命中率、刷盘批次 |
 | GET | `/cache/hot?topN=100` | HeavyKeeper 热点榜 |
 | POST | `/cache/like/flush` | 手动触发点赞刷盘 |
+| POST | `/compliance/precheck` | **发布前内容预检**（不落库，返回风险等级与命中词） |
+| GET | `/compliance/audit/tasks` | **待人工审核工单**（审核员） |
+| POST | `/compliance/audit/{taskId}/approve` | **人工审核通过**（审核员） |
+| POST | `/compliance/audit/{taskId}/reject` | **人工审核驳回**（审核员） |
+| POST | `/compliance/article/{articleId}/takedown` | **下架文章**（审核员） |
+| POST | `/compliance/comment/{commentId}/takedown` | **下架评论**（审核员） |
+| GET | `/compliance/violations?userId=&limit=` | **违规记录**（审核员） |
+| GET | `/compliance/stats` | **合规运行状态**：今日机审分布 / 待审量 / 词库规模 |
+| GET | `/compliance/punishment/{userId}` | **用户是否禁言中**（审核员） |
+| POST | `/comment` | **发表评论 / 回复**（`parentId` 非空即回复） |
+| GET | `/comment/list?articleId=&sort=hot\|new&page=&size=` | **评论列表**（一级评论分页 + 楼中楼预览 + 是否已赞） |
+| POST | `/comment/{commentId}/like?op=1` | **评论点赞 / 取消**（`op=0` 取消） |
+| DELETE | `/comment/{commentId}` | **删除自己的评论** |
+| GET | `/notification/list?cursor=&size=` | **通知收件箱**（游标分页） |
+| GET | `/notification/unread` | **未读数**（总数 + 分类型） |
+| POST | `/notification/read/{id}` | **单条已读** |
+| POST | `/notification/read-all` | **全部已读** |
 
-调试用请求头：`X-User-Id`（默认 20001）、`X-User-Level`（0 普通 / 1 认证医生 / 2 明星医生）。
+调试用请求头：`X-User-Id`（默认 20001）、`X-User-Level`（0 普通 / 1 认证医生 / 2 明星医生；演示环境同时用 2 代表运营审核员）。
+审核相关接口需携带 `X-User-Level: 2`，否则返回 `code=403`。
 
 ---
 
@@ -414,6 +469,94 @@ Phase C  兜底补齐：按分数顺序把剩余候选填满
 - **分层容错**：召回通道 = 尽力而为（挂了只少一路）；文章富化 = 硬依赖（拿不到就没内容可推，快速失败）；
   标签/作者等级 = 打分依赖（失败降级为 0，不影响内容展示）。
 
+### 3.6 内容合规审核（`compliance`，增量改造）
+
+> 健康内容的监管红线：不得承诺疗效、不得宣传处方药、非医师不得开展诊疗建议。本模块把"发布"从
+> "写库即上线"改造成 **机审三级 → 人审工单 → 发布/驳回 → 下架治理** 的闭环。
+
+**机审流水线**（`ContentRiskAnalyzer` + `SensitiveWordFilter` + `SimHash`）
+
+```
+标题 + 正文
+  ├─ 长度校验（> 20000 字 → BLOCK）
+  ├─ 归一化：NFKC → 小写 → 繁转简 → 只留字母数字汉字（对抗"根 治 / 根*治 / 全角 / 繁体 / 零宽字符"）
+  ├─ DFA 违禁词（dict/medical-forbidden.txt，104 词，6 类）
+  │    · BLOCK 词（违法违规 / 明确导流）→ 一票否决
+  │    · REVIEW 词 → 每条 +10 分
+  │    · PRESCRIPTION 类：认证医生跳过；普通用户命中 → +10 且标注"非认证医生"
+  ├─ 联系方式正则（手机号 / 微信号 / QQ / 外链）→ 每条 +25 分，类别 TRAFFIC
+  ├─ SimHash 查重（Redis 最近 500 条指纹，汉明距离 ≤ 10）→ 叠加 REVIEW
+  └─ 汇总：score ≥ 50 或 BLOCK 词 → BLOCK；score ≥ 1 → REVIEW；否则 PASS
+```
+
+- **为什么用 DFA**：逐词 `contains` 是 N 次全串扫描，正则回溯不可控；DFA 一次扫描 `O(文本长度 × 最大词长)`，与词库规模无关，且编译后只读天然线程安全。
+- **为什么三级而不是两级**：医疗科普天然会出现"治愈率""副作用"，命中即拒会大量误杀；把"不确定"收敛到 REVIEW 交给人审，是真实内容安全体系的通行做法。多条 REVIEW 词叠加可跨过 50 分阈值直接拦截（累犯从重）。
+- **资质校验以服务端档案为准**：`AuditService.resolveAuthorLevel` 读 `t_user_profile.level`，不信任客户端 `X-User-Level`（否则伪造医生身份即可绕过）。
+- **SimHash 而非 MD5**：搬运者改一个标点 MD5 就变；64 位指纹对局部改写不敏感（实测近似重复距离约 8、无关文本 23+，阈值取 10）。
+
+**审核状态机与发布门禁**（`ArticleService.publish` + `AuditService`）
+
+```
+publish()
+  ├─ 禁言门禁（PunishmentService.assertNotMuted）
+  ├─ 机审 BLOCK  → recordBlocked（REQUIRES_NEW 独立提交，不随回滚）+ 抛 BizException(4003)
+  ├─ 机审 REVIEW → 文章 status=2（待审，不写缓存/Feed/推荐）+ 同一事务写 t_audit_task(PENDING)
+  └─ 机审 PASS   → 文章 status=1 → distribute()：写缓存 + Feed + 推荐事件
+
+人工 approve：工单条件更新 PENDING→APPROVED、文章 2→1 → 发布 ArticleApprovedEvent
+              → ArticleService.onApproved（AFTER_COMMIT）执行 distribute()
+人工 reject ：工单 → REJECTED、文章 2→3 → 写违规 + 阶梯处罚 + 通知作者
+```
+
+- 工单与文章状态全部用**条件更新**（`WHERE status='PENDING'` / `WHERE status=2`）抢占，两个审核员同时裁决只有一个成功。
+- `REQUIRES_NEW` 的意义：发布拦截后抛异常回滚，若共用事务违规记录会一起被回滚，违规用户等于"白嫖"一次。
+- 审核通过后的发布用 `@TransactionalEventListener(AFTER_COMMIT)`，避免"事务回滚但内容已进 Feed"。
+
+**阶梯处罚**（`PunishmentService`）
+
+| 近 30 天违规次数 | 动作 | 效果 |
+|---|---|---|
+| 1 | WARN | 仅留痕 |
+| 2 | MUTE_1D | 禁言 1 天（`t_user_punishment` + Redis `compliance:mute:{uid}` TTL） |
+| ≥3 | MUTE_7D | 禁言 7 天 |
+| 运营下架 | TAKEDOWN | 只留痕不处罚 |
+
+**下架三件套**：`t_article.status=0` + 删除文章缓存并广播各节点清 L1 + 发布 `ArticleTakenDownEvent`（推荐侧移除候选池 / 标签倒排 / 作者索引 / 相似表）。Feed 与推荐的读路径统一经 `ArticleService.detail` 过滤 `status != 1`，因此下架秒级全链路不可见，且无需回扫百万级收件箱。
+
+### 3.7 评论互动（`comment`，增量改造）
+
+- **两级结构**：`rootId=0` 为一级评论；回复的回复仍挂到同一个一级评论（`rootId` 指向一级评论，`parentId` 指向直接父评论，`replyToUserId` 用于"回复 @某人"），层级永不超过两级。
+- **先发后审**：文章是"先审后发"，评论是"先发后审"—— BLOCK（违法违规/明确导流）直接拒绝并记违规；REVIEW 先展示并打标 `risk_level=REVIEW`，靠巡检/举报/运营下架兜底。评论区量大、单条价值低，逐条人审的延迟与成本都不可接受。
+- **热度排序**（`CommentRanker`）：
+
+```
+engagement = 2 × 点赞 + 3 × 回复            // 愿意打字回复的互动更深
+decay      = 0.5 ^ (ageHours / 72h)          // 半衰期 72 小时
+hot        = (1 + ln(1 + engagement)) × decay
+```
+
+  SQL 先按 `(like_count*2 + reply_count*3)` 降序分页（对齐 `idx_article_hot`），再对当前页做时间衰减二次排序。没有衰减的话三年前的"神评"会永久霸占第一条，评论区会板结。
+- **防刷**：同用户同内容 60 秒 `SETNX` 去重；禁言用户不可评论；待审/下架文章不可评论。
+- **计数一致性**：文章评论数 Redis `comment:count:{articleId}` 为读路径权威（`ArticleService.detail` 覆盖 DB 快照），发布时"先载入再 +1，DB 异常补偿 DECR"；评论点赞走 `comment_like.lua` 原子维护 + `comment:like:dirty` 集合每 60 秒批量绝对覆盖回写 `t_comment.like_count`。
+- **为什么评论不走 MQ 削峰**：评论 QPS 比点赞低两个数量级且每条要审核、要通知，同步落库换"发布即一致"更划算；点赞数回写才做异步。这是按量级做取舍，不是所有写路径都套同一套削峰。
+
+### 3.8 通知中心（`notification`，增量改造）
+
+```
+业务事件（Spring Event，@Async）                 MQ                         落库与聚合
+UserLikedEvent    ─┐
+UserFollowedEvent ─┼─► NotificationListener ─► NotifyEvent ─► q.notify ─► NotificationService.handle
+CommentPublished  ─┘   （找接收者/渲染文案/拼 aggKey）          │            ├─ eventId 去重（SETNX 10min）
+审核结果（合规域直投）                                          │            ├─ LIKE：notify_agg.lua 原子聚合
+                                                              └─ 失败进 DLQ  └─ 其他：逐条 INSERT + 未读数 +1
+```
+
+- **点赞聚合**：同一 `(receiver, articleId)` 在 30 分钟窗口内合并为一条通知（"张三等 12 人赞了你的文章《…》"）。"取 nid → 首次分配 → 计数 → 记录触发者"必须原子：通知 ID 由调用方预生成雪花 ID，`notify_agg.lua` 内一次完成 HGET/HSET/HINCRBY/LPUSH/LTRIM，并发点赞不会各插一条。
+- **未读数**：Redis Hash `notif:unread:{uid}`（field=类型）。**缓存不存在时从 DB `GROUP BY type` 重建**，而不是 `INCRBY 1` —— 否则会丢掉历史未读；Redis 重启/过期都能自愈。
+- **幂等**：消费端 `eventId` 去重；已读用条件更新 `WHERE read_status=0`，重复调用不把未读扣成负数。
+- **不拖慢主链路**：点赞/评论/关注接口只发进程内事件（`@Async`），通知落库走 MQ；MQ 不可用时降级为本地同步处理；通知失败绝不影响业务结果。
+- **自己触发不通知**；回复同时是"对文章的评论"时只发 REPLY，不给作者重复发 COMMENT。
+
 ---
 
 ## 四、目录结构
@@ -439,6 +582,13 @@ health-social/
     │   ├── donate/        DonateService / DonateReconcileJob / FoundationClient / DTO
     │   ├── service/       ArticleService
     │   ├── controller/    Article / Like / Feed / Follow / Donate / Cache
+    │   ├── compliance/    ★ 内容合规（增量）：SensitiveWordFilter / TextNormalizer / ContentRiskAnalyzer
+    │   │                  SimHash / AuditService / PunishmentService / ComplianceController
+    │   │                  event/ArticleApprovedEvent / ArticleTakenDownEvent
+    │   ├── comment/       ★ 评论互动（增量）：CommentService / CommentRanker / CommentController
+    │   │                  event/CommentPublishedEvent
+    │   ├── notification/  ★ 通知中心（增量）：NotificationService / NotificationListener
+    │   │                  NotificationProducer / NotificationConsumer / NotificationController
     │   └── recommend/     ★ 推荐模块（完全新增，独立可插拔）
     │       ├── RecommendController / RecommendService / RecommendProperties / RecRedisKeys
     │       ├── event/     ArticlePublishedEvent（唯一的接入契约）
@@ -460,11 +610,22 @@ health-social/
         └── db/            schema.sql（既有四大模块）
                            rec_schema.sql（推荐模块独立表）
                            rec_demo_data.sql（推荐模块演示数据，可选）
+                           increment_schema.sql（增量改造：审核工单 / 违规 / 处罚 / 评论 / 通知）
+
+docs/
+├── 项目架构说明书.md        分层架构 / 模块地图 / 运行时视图 / 数据架构 / ADR / 容错矩阵 / 演进路线
+└── 需求核心链路说明书.md     L1–L9 端到端时序 / 规则 / 状态 / 异常 / 验收要点（AC）
 
 test/
-└── java/com/health/social/recommend/
-    ├── rank/RankerTest.java           排序特征单测（Wilson / 半衰期 / 冷启动权重 / 负反馈）
-    └── diversify/DiversifierTest.java 打散单测（作者与标签约束 / 一定填满 / 不改输入）
+└── java/com/health/social/
+    ├── compliance/
+    │   ├── SensitiveWordFilterTest.java  词库加载 / DFA 命中 / 变形对抗（空格、符号、全角、繁体、零宽）
+    │   ├── ContentRiskAnalyzerTest.java  分级判定 / 资质校验 / 联系方式正则 / 多条叠加拦截
+    │   └── SimHashTest.java              相同文本 / 近似重复 / 无关文本距离
+    ├── comment/CommentRankerTest.java    半衰期 / 互动权重 / 同分新评论靠前
+    └── recommend/
+        ├── rank/RankerTest.java          排序特征单测（Wilson / 半衰期 / 冷启动权重 / 负反馈）
+        └── diversify/DiversifierTest.java 打散单测（作者与标签约束 / 一定填满 / 不改输入）
 ```
 
 ---

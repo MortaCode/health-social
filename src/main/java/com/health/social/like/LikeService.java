@@ -4,6 +4,7 @@ import com.health.social.common.RedisKeys;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -42,13 +43,17 @@ public class LikeService {
     private final StringRedisTemplate redis;
     private final RedisScript<List> likeScript;
     private final LikeProducer producer;
+    /** 通知模块接入点：只发"谁赞了哪篇文章"的事实事件，不依赖通知模块的任何类 */
+    private final ApplicationEventPublisher eventPublisher;
 
     @Value("${health.like.enabled:true}")
     private boolean mqEnabled;
 
-    public LikeService(StringRedisTemplate redis, LikeProducer producer) {
+    public LikeService(StringRedisTemplate redis, LikeProducer producer,
+                       ApplicationEventPublisher eventPublisher) {
         this.redis = redis;
         this.producer = producer;
+        this.eventPublisher = eventPublisher;
         DefaultRedisScript<List> script = new DefaultRedisScript<>();
         script.setLocation(new ClassPathResource("lua/like.lua"));
         script.setResultType(List.class);
@@ -80,9 +85,19 @@ public class LikeService {
         int changed = res.get(2) == null ? 0 : res.get(2).intValue();
 
         // 只有状态真正发生变化才投递 MQ：重复点赞/重复取消直接从这里削掉一大半流量
-        if (changed == 1 && mqEnabled) {
-            int delta = like ? 1 : -1;
-            producer.send(LikeEvent.of(userId, articleId, liked, delta));
+        if (changed == 1) {
+            if (mqEnabled) {
+                int delta = like ? 1 : -1;
+                producer.send(LikeEvent.of(userId, articleId, liked, delta));
+            }
+            // 只有"点赞"产生通知，取消不通知；事件发布失败绝不影响点赞结果
+            if (liked == 1) {
+                try {
+                    eventPublisher.publishEvent(new UserLikedEvent(userId, articleId, System.currentTimeMillis()));
+                } catch (Exception e) {
+                    log.warn("[Like] 点赞事件发布失败, userId={}, articleId={}", userId, articleId, e);
+                }
+            }
         }
         return new LikeResult(liked == 1, count, changed == 1);
     }

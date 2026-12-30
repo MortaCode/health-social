@@ -71,6 +71,14 @@ public class RabbitConfig {
     public static final String RK_FEED_FANOUT = "rk.feed.fanout";
     public static final String Q_FEED_FANOUT = "q.feed.fanout";
 
+    /* ================= 通知（增量改造新增） ================= */
+    public static final String EX_NOTIFY = "ex.notify";
+    public static final String RK_NOTIFY = "rk.notify";
+    public static final String Q_NOTIFY = "q.notify";
+    public static final String EX_NOTIFY_DLX = "ex.notify.dlx";
+    public static final String RK_NOTIFY_DLQ = "rk.notify.dlq";
+    public static final String Q_NOTIFY_DLQ = "q.notify.dlq";
+
     @Value("${health.like.retry-delay-ms:10000}")
     private long retryDelayMs;
 
@@ -96,6 +104,16 @@ public class RabbitConfig {
     @Bean
     public TopicExchange feedExchange() {
         return ExchangeBuilder.topicExchange(EX_FEED).durable(true).build();
+    }
+
+    @Bean
+    public TopicExchange notifyExchange() {
+        return ExchangeBuilder.topicExchange(EX_NOTIFY).durable(true).build();
+    }
+
+    @Bean
+    public DirectExchange notifyDeadLetterExchange() {
+        return ExchangeBuilder.directExchange(EX_NOTIFY_DLX).durable(true).build();
     }
 
     /* ------------------------------------------------------------------ */
@@ -144,6 +162,22 @@ public class RabbitConfig {
                 .build();
     }
 
+    /**
+     * 通知主队列：消费失败 nack(requeue=false) 后进入死信交换机（不重试，避免毒消息打满消费者）
+     */
+    @Bean
+    public Queue notifyQueue() {
+        return QueueBuilder.durable(Q_NOTIFY)
+                .deadLetterExchange(EX_NOTIFY_DLX)
+                .deadLetterRoutingKey(RK_NOTIFY_DLQ)
+                .build();
+    }
+
+    @Bean
+    public Queue notifyDeadLetterQueue() {
+        return QueueBuilder.durable(Q_NOTIFY_DLQ).build();
+    }
+
     /* ------------------------------------------------------------------ */
     /*                              Bindings                               */
     /* ------------------------------------------------------------------ */
@@ -166,6 +200,16 @@ public class RabbitConfig {
     @Bean
     public Binding feedFanoutBinding() {
         return BindingBuilder.bind(feedFanoutQueue()).to(feedExchange()).with(RK_FEED_FANOUT);
+    }
+
+    @Bean
+    public Binding notifyBinding() {
+        return BindingBuilder.bind(notifyQueue()).to(notifyExchange()).with(RK_NOTIFY);
+    }
+
+    @Bean
+    public Binding notifyDeadLetterBinding() {
+        return BindingBuilder.bind(notifyDeadLetterQueue()).to(notifyDeadLetterExchange()).with(RK_NOTIFY_DLQ);
     }
 
     /* ------------------------------------------------------------------ */
