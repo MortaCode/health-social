@@ -3,7 +3,7 @@
 > Spring Boot **4.1.1 GA**（Jakarta EE）+ **JDK 17** + Maven
 > 覆盖五大核心模块：热点探测与多级缓存、亿级点赞削峰、推拉结合 Feed 流、分级限流与打赏最终一致性、**个性化推荐（多路召回 + 排序 + 打散）**。
 >
-> 其中 **推荐模块是后加的独立模块**：只新增 `recommend` 包与 `db/rec_*.sql`，对既有代码的改动只有
+> 其中 **推荐模块是后加的独立模块**：只新增 `modules.recommend` 包与 `db/rec_*.sql`，对既有代码的改动只有
 > `ArticleService.publish()` 里的 **1 行事件发布**。详见 [3.5](#35-个性化推荐多路召回--排序--打散)。
 
 ---
@@ -15,23 +15,23 @@
 
 | 新增域 | 解决的真实需求 | 关键能力 | 入口 |
 |---|---|---|---|
-| `compliance` 内容合规 | 医疗内容监管红线；普通用户不得发布诊疗建议；违规必须可治理 | DFA 违禁词（104 词，抗空格/符号/全角/繁体/零宽变形）+ 联系方式正则 + 医生资质校验 + SimHash 近似查重；审核工单与状态机；阶梯处罚（警告→禁言1天→禁言7天）；下架三件套联动 | `/compliance/*` |
-| `comment` 评论互动 | 只有点赞没有讨论，社交链路断裂 | 两级评论（楼中楼）；**先发后审**；热度排序（互动分 × 时间衰减）；评论点赞 Lua + 定时回写；防重复提交 | `/comment/*` |
-| `notification` 通知中心 | 被点赞/评论/关注/审核结果无感知，创作者缺少正反馈 | 事件驱动 + MQ 异步；点赞聚合（"张三等 12 人赞了你的文章"）；未读数缓存缺失自动重建；幂等消费 | `/notification/*` |
+| `modules.compliance` 内容合规 | 医疗内容监管红线；普通用户不得发布诊疗建议；违规必须可治理 | DFA 违禁词（104 词，抗空格/符号/全角/繁体/零宽变形）+ 联系方式正则 + 医生资质校验 + SimHash 近似查重；审核工单与状态机；阶梯处罚（警告→禁言1天→禁言7天）；下架三件套联动 | `/compliance/*` |
+| `modules.comment` 评论互动 | 只有点赞没有讨论，社交链路断裂 | 两级评论（楼中楼）；**先发后审**；热度排序（互动分 × 时间衰减）；评论点赞 Lua + 定时回写；防重复提交 | `/comment/*` |
+| `modules.notification` 通知中心 | 被点赞/评论/关注/审核结果无感知，创作者缺少正反馈 | 事件驱动 + MQ 异步；点赞聚合（"张三等 12 人赞了你的文章"）；未读数缓存缺失自动重建；幂等消费 | `/notification/*` |
 
 **对既有代码的改动清单（全部可审计）**
 
 | 文件 | 改动 |
 |---|---|
-| `service/ArticleService.java` | 发布前接机审门禁；`detail` 读时过滤非正常状态；监听审核通过 / 下架事件；评论数用 Redis 权威计数覆盖 |
-| `controller/ArticleController.java` | `publish` 返回 `PublishVO{article, auditStatus, message}`，区分"已发布 / 待审核" |
-| `like/LikeService.java` | 点赞状态变化且为"赞"时发布 `UserLikedEvent`（1 处） |
-| `controller/FollowController.java` | 新关注成功时发布 `UserFollowedEvent`（1 处） |
+| `modules/article/ArticleService.java` | 发布前接机审门禁；`detail` 读时过滤非正常状态；监听审核通过 / 下架事件；评论数用 Redis 权威计数覆盖 |
+| `modules/article/ArticleController.java` | `publish` 返回 `PublishVO{article, auditStatus, message}`，区分"已发布 / 待审核" |
+| `modules/like/LikeService.java` | 点赞状态变化且为"赞"时发布 `UserLikedEvent`（1 处） |
+| `modules/feed/FollowController.java` | 新关注成功时发布 `UserFollowedEvent`（1 处） |
 | `config/RabbitConfig.java` | 新增通知拓扑 `ex.notify / q.notify / ex.notify.dlx / q.notify.dlq` |
 | `resources/application.yml` | 新增 `health.compliance.* / health.comment.* / health.notification.*` |
-| `resources/mapper/RecArticleScanMapper.xml` | 兜底扫描加 `status = 1`，待审/驳回/下架内容不进候选池 |
+| `resources/mapper/recommend/RecArticleScanMapper.xml` | 兜底扫描加 `status = 1`，待审/驳回/下架内容不进候选池 |
 | `common/GlobalExceptionHandler.java`（新增） | 业务异常统一返回 `Result`（429 / 4003 / 4030 可读化） |
-| `recommend/event/ArticleTakenDownListener.java`（新增） | 下架事件清理推荐索引（候选池 / 标签倒排 / 作者索引 / 相似表） |
+| `modules/recommend/event/ArticleTakenDownListener.java`（新增） | 下架事件清理推荐索引（候选池 / 标签倒排 / 作者索引 / 相似表） |
 
 **详细文档**
 
@@ -71,8 +71,8 @@
 >    若误加 `@EnableCaching` 又没提供 `CacheManager`，启动会抛
 >    `NoSuchBeanDefinitionException: No qualifying bean of type 'CacheManager'`。
 > 6. **Spring AMQP 4.x 的 `Jackson2JsonMessageConverter` 信任包是「精确包名匹配」，不是前缀/通配**。
->    它先对类名取 `ClassUtils.getPackageName()`（如 `com.health.social.like.LikeEvent` →
->    `com.health.social.like`），再与信任列表做 `equals` 比较。因此
+>    它先对类名取 `ClassUtils.getPackageName()`（如 `com.health.social.modules.like.event.LikeEvent` →
+>    `com.health.social.modules.like.event`），再与信任列表做 `equals` 比较。因此
 >    `setTrustedPackages("com.health.social.*")` **永远匹配不到子包类**，反序列化直接抛
 >    `IllegalArgumentException: ... is not in the trusted packages`。
 >    本项目用 `PrefixTrustedClassMapper`（覆写 public 的 `toJavaType`）做前缀匹配解决，
@@ -171,7 +171,7 @@ java -jar target/health-social.jar
                 Redisson 分布式锁（single-flight）→ MySQL
 ```
 
-**HeavyKeeper 热点探测** `cache/HeavyKeeperDetector.java` + `lua/heavy_keeper.lua`
+**HeavyKeeper 热点探测** `infra/cache/HeavyKeeperDetector.java` + `lua/heavy_keeper.lua`
 
 - 结构：Redis Hash 存桶数组（`count * 2^32 + fingerprint`），Redis ZSet 存 TopK 榜单；
   两个 key 使用相同 hash tag `{article}`，Cluster 下同 slot，一段 Lua 原子完成。
@@ -183,7 +183,7 @@ java -jar target/health-social.jar
 - 切面 `HotArticleDetectAspect`：SpEL 从方法参数提取 ID，**异步**上报（线程池打满才回落到主线程），
   支持 `health.hot.sample-rate` 采样；任何异常都降级，绝不拖垮主链路。
 
-**CacheService 多级缓存** `cache/CacheService.java`
+**CacheService 多级缓存** `infra/cache/CacheService.java`
 
 本地命中率 85% 的四层保障：
 
@@ -218,7 +218,7 @@ java -jar target/health-social.jar
 **为什么必须 Lua**：`SISMEMBER` + `INCR` 是 check-then-act，拆开一定重复计数；
 `MULTI/EXEC` 没有 if-else 能力。Lua 在 Redis 单线程原子执行是唯一正解。
 
-**削峰三步**（`like/LikeAggregator.java`）：
+**削峰三步**（`modules/like/LikeAggregator.java`）：
 
 - 关系聚合：`(userId, articleId) → 最新状态`，窗口内反复点赞/取消只留 1 条 upsert；
 - 计数聚合：`articleId → Σdelta`，+1/-1 在窗口内**自然抵消**（"先赞后取消"净增为 0）；
@@ -246,7 +246,7 @@ java -jar target/health-social.jar
 | 普通用户（粉丝 < 5w） | 发件箱 + **异步扇出**到粉丝收件箱 | 只读收件箱 |
 | 大 V / 明星医生（≥ 5w） | 只写**时间分桶**发件箱 | 读时**拉取**大 V 分片并归并 |
 
-**BigKeySplitter** `feed/BigKeySplitter.java`
+**BigKeySplitter** `modules/feed/BigKeySplitter.java`
 
 明星医生 350w 粉丝、数万条帖子塞进一个 ZSet 会造成：单 key 数十 MB、AOF/RDB 卡顿、Cluster 热点 slot。
 方案是按时间分桶：
@@ -259,7 +259,7 @@ feed:outbox:meta:{authorId}                  桶索引（ZRANGEBYSCORE 裁剪时
 - 分片 key **不带 hash tag**，CRC16 自然把不同桶散到不同 slot，消除热点；
 - 读时从最新桶往回扫，凑够 limit 即停，历史桶可整体 TTL 或转冷存。
 
-**FeedMergeService** `feed/FeedMergeService.java`
+**FeedMergeService** `modules/feed/FeedMergeService.java`
 
 - k 路归并（最小堆），每路内部已按 score 降序，复杂度 O(N log k)；
 - 每路最多取 `pageSize` 条，N 被限制在 `pageSize × (k+1)`，不随大 V 发帖量爆炸；
@@ -268,14 +268,14 @@ feed:outbox:meta:{authorId}                  桶索引（ZRANGEBYSCORE 裁剪时
 
 ### 3.4 分级限流与打赏对账
 
-**UserRateLimiter** `ratelimit/UserRateLimiter.java` + `lua/token_bucket.lua`
+**UserRateLimiter** `infra/ratelimit/UserRateLimiter.java` + `lua/token_bucket.lua`
 
 - 令牌桶（恒定速率补充 + 桶容量控突发），优于固定窗口（临界突刺 2 倍）与滑动窗口（存储成本）；
 - 阈值差异化：`普通 20/s · 容量 40` / `认证医生 100/s · 容量 200`；
 - 惰性填充（按时间差算令牌），一次 Lua 原子完成"补 + 扣"；
 - Redis 抖动 **fail-open**（保护层不能反过来搞垮全站），切面 `@Order(1)` 让被限流请求不污染热点统计。
 
-**DonateService** `donate/DonateService.java` —— 本地事务表最终一致性
+**DonateService** `modules/donate/DonateService.java` —— 本地事务表最终一致性
 
 ```
 BEGIN
@@ -306,7 +306,7 @@ T+1 02:30  → 6. 与基金会日账单对账，兜底所有"沉默的不一致"
 
 | 维度 | 推流模块（Feed 流） | 推荐模块（Recommend） |
 |---|---|---|
-| 包 | `com.health.social.feed` | `com.health.social.recommend` |
+| 包 | `com.health.social.modules.feed` | `com.health.social.modules.recommend` |
 | 接口 | `GET /feed` | `GET /recommend` |
 | 数据驱动 | **社交图谱**（我关注了谁） | **兴趣图谱 + 热度 + 内容相似** |
 | 排序依据 | 发布时间倒序 | 7 特征加权（含个性化） |
@@ -469,7 +469,7 @@ Phase C  兜底补齐：按分数顺序把剩余候选填满
 - **分层容错**：召回通道 = 尽力而为（挂了只少一路）；文章富化 = 硬依赖（拿不到就没内容可推，快速失败）；
   标签/作者等级 = 打分依赖（失败降级为 0，不影响内容展示）。
 
-### 3.6 内容合规审核（`compliance`，增量改造）
+### 3.6 内容合规审核（`modules.compliance`，增量改造）
 
 > 健康内容的监管红线：不得承诺疗效、不得宣传处方药、非医师不得开展诊疗建议。本模块把"发布"从
 > "写库即上线"改造成 **机审三级 → 人审工单 → 发布/驳回 → 下架治理** 的闭环。
@@ -523,7 +523,7 @@ publish()
 
 **下架三件套**：`t_article.status=0` + 删除文章缓存并广播各节点清 L1 + 发布 `ArticleTakenDownEvent`（推荐侧移除候选池 / 标签倒排 / 作者索引 / 相似表）。Feed 与推荐的读路径统一经 `ArticleService.detail` 过滤 `status != 1`，因此下架秒级全链路不可见，且无需回扫百万级收件箱。
 
-### 3.7 评论互动（`comment`，增量改造）
+### 3.7 评论互动（`modules.comment`，增量改造）
 
 - **两级结构**：`rootId=0` 为一级评论；回复的回复仍挂到同一个一级评论（`rootId` 指向一级评论，`parentId` 指向直接父评论，`replyToUserId` 用于"回复 @某人"），层级永不超过两级。
 - **先发后审**：文章是"先审后发"，评论是"先发后审"—— BLOCK（违法违规/明确导流）直接拒绝并记违规；REVIEW 先展示并打标 `risk_level=REVIEW`，靠巡检/举报/运营下架兜底。评论区量大、单条价值低，逐条人审的延迟与成本都不可接受。
@@ -540,7 +540,7 @@ hot        = (1 + ln(1 + engagement)) × decay
 - **计数一致性**：文章评论数 Redis `comment:count:{articleId}` 为读路径权威（`ArticleService.detail` 覆盖 DB 快照），发布时"先载入再 +1，DB 异常补偿 DECR"；评论点赞走 `comment_like.lua` 原子维护 + `comment:like:dirty` 集合每 60 秒批量绝对覆盖回写 `t_comment.like_count`。
 - **为什么评论不走 MQ 削峰**：评论 QPS 比点赞低两个数量级且每条要审核、要通知，同步落库换"发布即一致"更划算；点赞数回写才做异步。这是按量级做取舍，不是所有写路径都套同一套削峰。
 
-### 3.8 通知中心（`notification`，增量改造）
+### 3.8 通知中心（`modules.notification`，增量改造）
 
 ```
 业务事件（Spring Event，@Async）                 MQ                         落库与聚合
@@ -559,7 +559,15 @@ CommentPublished  ─┘   （找接收者/渲染文案/拼 aggKey）          �
 
 ---
 
-## 四、目录结构
+## 四、目录结构与模块划分
+
+**组织原则：按功能（业务域）垂直切分，而不是按 controller / service / mapper / entity 技术分层横切。**
+
+- 每个业务模块自成一个包，模块内部自带 Controller、Service、Mapper、Entity 与对外事件；
+- 不再存在全局的 `controller` / `service` / `mapper` / `entity` 分层目录；
+- `infra` 只放与业务无关的技术能力（缓存 / 限流），只被业务模块依赖，不反向依赖业务；
+- 跨模块联动只允许依赖对方的**公开类**或 **Spring Event / MQ 消息**，禁止直接调用其它模块的 Mapper 做写入；
+- Mapper 接口分散在各模块包内，统一用 `@Mapper` 注解 + `@MapperScan(basePackages = "com.health.social", annotationClass = Mapper.class)` 扫描。
 
 ```
 health-social/
@@ -569,44 +577,65 @@ health-social/
 └── src/main/
     ├── java/com/health/social/
     │   ├── HealthSocialApplication.java
-    │   ├── common/        Result / RedisKeys / UserLevel / UserContext / BizException
-    │   ├── config/        Redis / Cache / Rabbit / ThreadPool / Web
-    │   ├── entity/        Article / ArticleLike / UserFollow / UserProfile / Wallet / Donate*
-    │   │                  Tag / ArticleTag / UserInterest / RecExposure / RecFeedback
-    │   ├── mapper/        Mapper 接口 + bo/LikeCountDelta + RecArticleScanMapper
-    │   ├── cache/         HeavyKeeperDetector / HotArticleDetectAspect / CacheService
-    │   │                  CacheWarmupService / CacheInvalidationListener / HotDetect
-    │   ├── like/          LikeService / LikeProducer / LikeAggregator / LikeConsumer / LikeEvent
-    │   ├── feed/          FeedService / BigKeySplitter / FeedMergeService / FollowService / FeedItem
-    │   ├── ratelimit/     UserRateLimiter / RateLimit / RateLimitAspect
-    │   ├── donate/        DonateService / DonateReconcileJob / FoundationClient / DTO
-    │   ├── service/       ArticleService
-    │   ├── controller/    Article / Like / Feed / Follow / Donate / Cache
-    │   ├── compliance/    ★ 内容合规（增量）：SensitiveWordFilter / TextNormalizer / ContentRiskAnalyzer
-    │   │                  SimHash / AuditService / PunishmentService / ComplianceController
-    │   │                  event/ArticleApprovedEvent / ArticleTakenDownEvent
-    │   ├── comment/       ★ 评论互动（增量）：CommentService / CommentRanker / CommentController
-    │   │                  event/CommentPublishedEvent
-    │   ├── notification/  ★ 通知中心（增量）：NotificationService / NotificationListener
-    │   │                  NotificationProducer / NotificationConsumer / NotificationController
-    │   └── recommend/     ★ 推荐模块（完全新增，独立可插拔）
-    │       ├── RecommendController / RecommendService / RecommendProperties / RecRedisKeys
-    │       ├── event/     ArticlePublishedEvent（唯一的接入契约）
-    │       ├── model/     Candidate / RecallContext / RecommendPage
-    │       ├── recall/    RecallChannel(接口) / Hot / Follow / Interest / CoLike / Fresh
-    │       ├── rank/      Ranker / RankFeatures
-    │       ├── diversify/ Diversifier
-    │       ├── filter/    ExposureFilter
-    │       ├── profile/   InterestProfileService / ItemSimilarityService
-    │       ├── feedback/  RecommendFeedbackService / RecommendPersistenceBuffer
-    │       └── pipeline/  RecommendPipeline / CandidatePoolMaintainer
+    │   ├── common/                 公共内核（与业务无关）
+    │   │   └── Result / RedisKeys / UserLevel / UserContext / BizException / GlobalExceptionHandler
+    │   ├── config/                 全局技术配置
+    │   │   └── Redis / Cache / Rabbit / ThreadPool / Web / PrefixTrustedClassMapper
+    │   ├── infra/                  技术基础设施（不含业务语义）
+    │   │   ├── cache/              HeavyKeeperDetector / HotDetect / HotArticleDetectAspect
+    │   │   │                       CacheService / CacheInvalidationListener
+    │   │   └── ratelimit/          UserRateLimiter / RateLimit / RateLimitAspect
+    │   └── modules/                业务功能模块（模块内自带 Controller / Service / Mapper / Entity）
+    │       ├── user/               UserProfile / UserProfileMapper（跨模块共享的用户档案读模型）
+    │       ├── article/            文章聚合根：发布门禁、详情、缓存预热
+    │       │   ├── ArticleController / ArticleService / CacheWarmupService
+    │       │   ├── Article / ArticleMapper / ArticleTag / ArticleTagMapper / Tag / TagMapper
+    │       │   └── event/ArticlePublishedEvent
+    │       ├── like/               点赞削峰
+    │       │   ├── LikeController / LikeService / LikeProducer / LikeAggregator / LikeConsumer
+    │       │   ├── ArticleLike / ArticleLikeMapper / LikeCountDelta
+    │       │   └── event/LikeEvent / UserLikedEvent
+    │       ├── feed/               推流 + 关注关系
+    │       │   ├── FeedController / FeedService / BigKeySplitter / FeedMergeService / FeedItem / FeedCursor
+    │       │   ├── FollowController / FollowService / UserFollow / UserFollowMapper
+    │       │   └── event/UserFollowedEvent
+    │       ├── comment/            评论互动
+    │       │   ├── CommentController / CommentService / CommentRanker / CommentPage / CommentRedisKeys
+    │       │   ├── Comment / CommentMapper / CommentLikeDelta
+    │       │   └── event/CommentPublishedEvent
+    │       ├── compliance/         内容合规
+    │       │   ├── ComplianceController / AuditService / PunishmentService / ContentRiskAnalyzer
+    │       │   ├── SensitiveWordFilter / TextNormalizer / SimHash / ComplianceProperties / ...
+    │       │   ├── AuditTask / ViolationRecord / UserPunishment + 对应 Mapper
+    │       │   └── event/ArticleApprovedEvent / ArticleTakenDownEvent
+    │       ├── donate/             公益打赏（本地事务表 + T+1 对账）
+    │       │   ├── DonateController / DonateService / DonateReconcileJob / FoundationClient / DTO
+    │       │   └── DonateRecord / DonateLocalRecord / ReconcileReport / UserWallet + 对应 Mapper
+    │       ├── notification/       通知中心
+    │       │   ├── NotificationController / NotificationService / NotificationListener
+    │       │   ├── NotificationProducer / NotificationConsumer / NotificationType / NotifyRedisKeys
+    │       │   ├── Notification / NotificationMapper
+    │       │   └── event/NotifyEvent
+    │       ├── recommend/          推荐模块（独立可插拔）
+    │       │   ├── RecommendController / RecommendService / RecommendProperties / RecRedisKeys
+    │       │   ├── RecExposure / RecFeedback / RecArticleScanMapper / RecExposureMapper / RecFeedbackMapper
+    │       │   ├── UserInterest / UserInterestMapper
+    │       │   ├── event/          ArticleTakenDownListener（下架清理推荐索引）
+    │       │   ├── model/          Candidate / RecallContext / RecommendPage
+    │       │   ├── recall/         RecallChannel(接口) / Hot / Follow / Interest / CoLike / Fresh
+    │       │   ├── rank/           Ranker / RankFeatures
+    │       │   ├── diversify/      Diversifier
+    │       │   ├── filter/         ExposureFilter
+    │       │   ├── profile/        InterestProfileService / ItemSimilarityService
+    │       │   ├── feedback/       RecommendFeedbackService / RecommendPersistenceBuffer
+    │       │   └── pipeline/       RecommendPipeline / CandidatePoolMaintainer
+    │       └── ops/                CacheController（缓存预热 / 热点榜 / 点赞刷盘运维接口）
     └── resources/
         ├── application.yml
         ├── lua/           like.lua / heavy_keeper.lua / token_bucket.lua / rec_interest.lua
-        ├── mapper/        ArticleMapper.xml / ArticleLikeMapper.xml / UserFollowMapper.xml
-        │                  UserWalletMapper.xml / DonateLocalRecordMapper.xml / DonateRecordMapper.xml
-        │                  RecExposureMapper.xml / RecFeedbackMapper.xml / UserInterestMapper.xml
-        │                  RecArticleScanMapper.xml
+        │                  comment_like.lua / notify_agg.lua
+        ├── mapper/        按模块分目录：article/ like/ feed/ comment/ donate/ recommend/
+        │                  （mapper-locations: classpath*:/mapper/**/*.xml，XML 内一律写全限定类名）
         └── db/            schema.sql（既有四大模块）
                            rec_schema.sql（推荐模块独立表）
                            rec_demo_data.sql（推荐模块演示数据，可选）
@@ -616,16 +645,16 @@ docs/
 ├── 项目架构说明书.md        分层架构 / 模块地图 / 运行时视图 / 数据架构 / ADR / 容错矩阵 / 演进路线
 └── 需求核心链路说明书.md     L1–L9 端到端时序 / 规则 / 状态 / 异常 / 验收要点（AC）
 
-test/
-└── java/com/health/social/
-    ├── compliance/
-    │   ├── SensitiveWordFilterTest.java  词库加载 / DFA 命中 / 变形对抗（空格、符号、全角、繁体、零宽）
-    │   ├── ContentRiskAnalyzerTest.java  分级判定 / 资质校验 / 联系方式正则 / 多条叠加拦截
-    │   └── SimHashTest.java              相同文本 / 近似重复 / 无关文本距离
-    ├── comment/CommentRankerTest.java    半衰期 / 互动权重 / 同分新评论靠前
-    └── recommend/
-        ├── rank/RankerTest.java          排序特征单测（Wilson / 半衰期 / 冷启动权重 / 负反馈）
-        └── diversify/DiversifierTest.java 打散单测（作者与标签约束 / 一定填满 / 不改输入）
+src/test/java/com/health/social/modules/
+├── compliance/
+│   ├── SensitiveWordFilterTest.java  词库加载 / DFA 命中 / 变形对抗（空格、符号、全角、繁体、零宽）
+│   ├── ContentRiskAnalyzerTest.java  分级判定 / 资质校验 / 联系方式正则 / 多条叠加拦截
+│   └── SimHashTest.java              相同文本 / 近似重复 / 无关文本距离
+├── comment/CommentRankerTest.java    半衰期 / 互动权重 / 同分新评论靠前
+├── feed/FeedMergeServicePagingTest.java  Feed 归并分页
+└── recommend/
+    ├── rank/RankerTest.java          排序特征单测（Wilson / 半衰期 / 冷启动权重 / 负反馈）
+    └── diversify/DiversifierTest.java 打散单测（作者与标签约束 / 一定填满 / 不改输入）
 ```
 
 ---

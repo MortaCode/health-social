@@ -75,8 +75,9 @@ spring:
           enabled: false
 
 mybatis-plus:
+  # Mapper XML 按功能模块分目录存放（resources/mapper/<module>/xxx.xml），由 ** 递归匹配；
+  # XML 内一律写全限定类名，不再配置 type-aliases-package（实体已分散到各业务模块包内）
   mapper-locations: classpath*:/mapper/**/*.xml
-  type-aliases-package: com.health.social.entity
   configuration:
     map-underscore-to-camel-case: true
     log-impl: org.apache.ibatis.logging.stdout.StdOutImpl

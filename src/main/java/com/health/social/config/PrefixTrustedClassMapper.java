@@ -19,7 +19,7 @@ import java.util.Set;
  * 用的是<b>精确包名 equals 匹配</b>：它先对类名取 {@code getPackageName()}，
  * 再与信任列表做相等比较。于是：
  * <pre>
- *   类名   com.health.social.like.LikeEvent  ->  getPackageName -> com.health.social.like
+ *   类名   com.health.social.modules.like.event.LikeEvent  ->  getPackageName -> com.health.social.modules.like.event
  *   信任包 com.health.social.*                ->  精确 equals  -> 永远不相等
  * </pre>
  * 导致反序列化直接抛 {@code IllegalArgumentException: ... is not in the trusted packages}，

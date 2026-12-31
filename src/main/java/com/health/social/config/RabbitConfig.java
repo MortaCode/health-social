@@ -1,5 +1,7 @@
 package com.health.social.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
@@ -11,8 +13,6 @@ import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -221,8 +221,8 @@ public class RabbitConfig {
      *
      * <p><b>信任包必须用前缀匹配</b>：Spring AMQP 4.x 原生的
      * {@code setTrustedPackages("com.health.social.*")} 用的是「精确包名 equals」，
-     * 对 {@code com.health.social.like.LikeEvent} 这种类根本匹配不到
-     * （其包名是 {@code com.health.social.like}），会抛
+     * 对 {@code com.health.social.modules.like.event.LikeEvent} 这种类根本匹配不到
+     * （其包名是 {@code com.health.social.modules.like.event}），会抛
      * {@code IllegalArgumentException: ... is not in the trusted packages}。
      * 因此这里用 {@link PrefixTrustedClassMapper} 做前缀匹配，信任
      * {@code com.health.social} 整棵子树，对新增消息包天然兼容。

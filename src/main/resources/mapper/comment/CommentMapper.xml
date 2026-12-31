@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.health.social.modules.comment.CommentMapper">
+
+    <sql id="Base_Column_List">
+        id, article_id, user_id, root_id, parent_id, reply_to_user_id,
+        content, like_count, reply_count, status, risk_level, create_time, update_time
+    </sql>
+
+    <!--
+      一级评论热度分页。
+      排序表达式 (like_count * 2 + reply_count * 3) 与 idx_article_hot 索引列顺序对齐，
+      可在索引上完成排序；点赞/回复的权重体现"回复比点赞更重"。
+      更细粒度的"互动分 + 时间衰减"由 CommentRanker 在本页结果内二次排序。
+    -->
+    <select id="selectRootHot" resultType="com.health.social.modules.comment.Comment">
+        SELECT <include refid="Base_Column_List"/>
+        FROM t_comment
+        WHERE article_id = #{articleId}
+          AND root_id = 0
+          AND status = 1
+        ORDER BY (like_count * 2 + reply_count * 3) DESC, id DESC
+        LIMIT #{offset}, #{limit}
+    </select>
+
+    <select id="selectRootNew" resultType="com.health.social.modules.comment.Comment">
+        SELECT <include refid="Base_Column_List"/>
+        FROM t_comment
+        WHERE article_id = #{articleId}
+          AND root_id = 0
+          AND status = 1
+        ORDER BY id DESC
+        LIMIT #{offset}, #{limit}
+    </select>
+
+    <!-- 批量拉取楼中楼回复：按 root_id 分组、组内按时间正序（早的在上） -->
+    <select id="selectRepliesByRootIds" resultType="com.health.social.modules.comment.Comment">
+        SELECT <include refid="Base_Column_List"/>
+        FROM t_comment
+        WHERE root_id IN
+        <foreach collection="rootIds" item="rid" open="(" separator="," close=")">
+            #{rid}
+        </foreach>
+          AND status = 1
+        ORDER BY root_id ASC, id ASC
+    </select>
+
+    <update id="incrReplyCount">
+        UPDATE t_comment
+        SET reply_count = GREATEST(0, reply_count + #{delta}),
+            update_time = NOW()
+        WHERE id = #{commentId}
+    </update>
+
+    <update id="batchSetLikeCount" parameterType="java.util.List">
+        <foreach collection="list" item="i" separator=";">
+            UPDATE t_comment
+            SET like_count = #{i.likeCount},
+                update_time = NOW()
+            WHERE id = #{i.commentId}
+        </foreach>
+    </update>
+
+</mapper>
